@@ -27,8 +27,12 @@ class ProcurementState(TypedDict, total=False):
     # Filled by the explain node
     recommendation_text: str
 
-    # Later nodes
+    # Filled by the policy check node
+    policy_result: dict
+
+    # Filled by the draft PO and approval nodes
     purchase_order: dict
+    decision: dict
     approval_status: str
 
     # Human-readable status for the user

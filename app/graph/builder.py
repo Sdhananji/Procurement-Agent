@@ -1,8 +1,9 @@
 from langgraph.graph import StateGraph, START, END
-
+from langgraph.checkpoint.memory import MemorySaver
 from app.graph.state import ProcurementState
 from app.graph.nodes import (
     intake_node, stock_check_node, compare_node, explain_node,
+    policy_check_node, draft_po_node, approval_node, finalise_node,
 )
 
 
@@ -25,6 +26,10 @@ def build_graph():
     graph.add_node("stock_check", stock_check_node)
     graph.add_node("compare", compare_node)
     graph.add_node("explain", explain_node)
+    graph.add_node("policy_check", policy_check_node)
+    graph.add_node("draft_po", draft_po_node)
+    graph.add_node("approval", approval_node)
+    graph.add_node("finalise", finalise_node)
 
     graph.add_edge(START, "intake")
     graph.add_conditional_edges(
@@ -38,4 +43,11 @@ def build_graph():
     )
     graph.add_edge("explain", END)
 
-    return graph.compile()
+    graph.add_edge("explain", "policy_check")
+    graph.add_edge("policy_check", "draft_po")
+    graph.add_edge("draft_po", "approval")
+    graph.add_edge("approval", "finalise")
+    graph.add_edge("finalise", END)
+
+    return graph.compile(checkpointer=MemorySaver())    
+    

@@ -50,6 +50,8 @@ CREATE TABLE purchase_orders (
     status TEXT DEFAULT 'pending_approval',
     approved_by TEXT,
     approved_at TIMESTAMP,
+    required_approval TEXT,
+    rejection_reason TEXT,
     created_at TIMESTAMP DEFAULT NOW()
 );
 

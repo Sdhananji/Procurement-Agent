@@ -71,3 +71,29 @@ def get_quotations(product_id: int) -> list[dict]:
             """,
             (product_id,),
         ).fetchall()
+
+def create_purchase_order(request_id: int, supplier_id: int, product_id: int,
+                          quantity: int, unit_price: float, total_amount: float,
+                          required_approval: str) -> int:
+    with _conn() as conn:
+        row = conn.execute(
+            "INSERT INTO purchase_orders (request_id, supplier_id, product_id, quantity, "
+            "unit_price, total_amount, required_approval) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            (request_id, supplier_id, product_id, quantity,
+             unit_price, total_amount, required_approval),
+        ).fetchone()
+    return row["id"]
+
+
+def decide_purchase_order(po_id: int, status: str, approver: str,
+                          rejection_reason: str | None) -> int:
+    """Returns the number of rows changed (0 means it was already decided)."""
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE purchase_orders SET status = %s, approved_by = %s, "
+            "approved_at = NOW(), rejection_reason = %s "
+            "WHERE id = %s AND status = 'pending_approval'",
+            (status, approver, rejection_reason, po_id),
+        )
+        return cur.rowcount

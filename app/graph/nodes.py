@@ -7,6 +7,13 @@ from app.graph.state import ProcurementState
 import json
 from app.scoring import rank_quotations
 
+from typing import Literal
+
+from langgraph.types import interrupt
+
+from app.policy import minimum_approval_level, stricter, can_approve
+from app.rag.retriever import search_policy
+
 llm = ChatGoogleGenerativeAI(model=GEMINI_MODEL, temperature=0)
 
 
@@ -159,3 +166,155 @@ Do not invent any figure that is not in the data above."""
 
     text = _as_text(llm.invoke(prompt).content)
     return {"recommendation_text": text, "message": text}
+
+class PolicyAssessment(BaseModel):
+    required_approval_level: Literal["manager", "finance_manager", "director"] = Field(
+        description="Lowest approval level the policy allows for this order"
+    )
+    applicable_clauses: list[str] = Field(
+        description="IDs of the policy clauses that apply, e.g. ['P1', 'P2']"
+    )
+    warnings: list[str] = Field(
+        description="Short warnings the approver should see; empty list if none"
+    )
+
+
+policy_parser = llm.with_structured_output(PolicyAssessment)
+
+
+def policy_check_node(state: ProcurementState) -> dict:
+    best = state["recommended_supplier"]
+    total = best["total_cost"]
+
+    question = (
+        f"Approval rules and supplier conditions for a purchase order worth "
+        f"Rs {total:,.0f} from a supplier with reliability {best['reliability_score']} "
+        f"and delivery in {best['delivery_days']} days"
+    )
+    clauses = search_policy(question, k=4)
+    policy_text = "\n\n".join(c["text"] for c in clauses)
+
+    prompt = f"""You check a purchase order against company policy.
+
+Policy clauses (the ONLY rules you may use):
+{policy_text}
+
+Purchase order facts:
+- Product: {state['product_name']}
+- Quantity: {state['quantity_to_order']} pairs for {state['branch']}
+- Supplier: {best['supplier_name']}
+- Supplier reliability score: {best['reliability_score']}
+- Delivery time: {best['delivery_days']} days
+- Total value: Rs {total:,.2f}
+
+Decide the lowest approval level the policy requires, list the clause IDs that
+apply, and list short warnings the approver should see.
+Use only the clauses above. Do not invent rules."""
+
+    assessment = policy_parser.invoke(prompt)
+
+    # The LLM reads the policy; code guarantees the bar can never be lowered.
+    floor = minimum_approval_level(total, best["reliability_score"])
+    final_level = stricter(assessment.required_approval_level, floor)
+
+    result = {
+        "required_approval_level": final_level,
+        "llm_level": assessment.required_approval_level,
+        "code_floor": floor,
+        "clauses_retrieved": [c["clause_id"] for c in clauses],
+        "applicable_clauses": assessment.applicable_clauses,
+        "warnings": assessment.warnings,
+    }
+    queries.log_event("purchase_request", state["request_id"],
+                      "policy_checked", "policy_check_node", result)
+    return {"policy_result": result}
+
+
+def draft_po_node(state: ProcurementState) -> dict:
+    best = state["recommended_supplier"]
+    level = state["policy_result"]["required_approval_level"]
+
+    po_id = queries.create_purchase_order(
+        request_id=state["request_id"],
+        supplier_id=best["supplier_id"],
+        product_id=state["product_id"],
+        quantity=state["quantity_to_order"],
+        unit_price=best["unit_price"],
+        total_amount=best["total_cost"],
+        required_approval=level,
+    )
+    queries.log_event("purchase_order", po_id, "po_drafted", "draft_po_node",
+                      {"supplier": best["supplier_name"], "total": best["total_cost"],
+                       "required_approval": level})
+
+    return {"purchase_order": {
+        "id": po_id,
+        "supplier": best["supplier_name"],
+        "quantity": state["quantity_to_order"],
+        "unit_price": best["unit_price"],
+        "total_cost": best["total_cost"],
+        "required_approval": level,
+        "status": "pending_approval",
+    }}
+
+
+def approval_node(state: ProcurementState) -> dict:
+    po = state["purchase_order"]
+    policy = state["policy_result"]
+    needed = policy["required_approval_level"]
+
+    # The graph PAUSES here. Nothing below runs until a human resumes it.
+    decision = interrupt({
+        "po_id": po["id"],
+        "product": state["product_name"],
+        "branch": state["branch"],
+        "quantity": po["quantity"],
+        "supplier": po["supplier"],
+        "unit_price": po["unit_price"],
+        "total_cost": po["total_cost"],
+        "required_approval_level": needed,
+        "warnings": policy["warnings"],
+        "cited_clauses": policy["applicable_clauses"],
+        "recommendation": state.get("recommendation_text", ""),
+    })
+
+    role = str(decision.get("role", "")).lower()
+    if decision.get("approved") and not can_approve(role, needed):
+        return {
+            "approval_status": "insufficient_authority",
+            "decision": decision,
+            "message": f"A {role or 'unknown'} cannot approve this order. "
+                       f"It needs {needed}. The PO stays pending.",
+        }
+    return {
+        "approval_status": "approved" if decision.get("approved") else "rejected",
+        "decision": decision,
+    }
+
+
+def finalise_node(state: ProcurementState) -> dict:
+    status = state["approval_status"]
+    po = state["purchase_order"]
+    decision = state.get("decision", {})
+    approver = decision.get("approver", "unknown")
+    comment = decision.get("comment") or None
+
+    if status == "insufficient_authority":
+        queries.log_event("purchase_order", po["id"], "approval_refused", approver,
+                          {"role": decision.get("role"), "needed": po["required_approval"]})
+        return {}   # message was already set by approval_node
+
+    changed = queries.decide_purchase_order(
+        po["id"], status, approver, comment if status == "rejected" else None
+    )
+    if not changed:
+        return {"message": f"PO #{po['id']} was already decided. No change made."}
+
+    queries.log_event("purchase_order", po["id"], f"po_{status}", approver,
+                      {"comment": comment})
+
+    if status == "approved":
+        text = f"PO #{po['id']} approved by {approver}. Ready for execution."
+    else:
+        text = f"PO #{po['id']} rejected by {approver}. Reason: {comment or 'none given'}."
+    return {"message": text, "purchase_order": {**po, "status": status}}
