@@ -74,14 +74,14 @@ def get_quotations(product_id: int) -> list[dict]:
 
 def create_purchase_order(request_id: int, supplier_id: int, product_id: int,
                           quantity: int, unit_price: float, total_amount: float,
-                          required_approval: str) -> int:
+                          required_approval: str, thread_id: str | None = None) -> int:
     with _conn() as conn:
         row = conn.execute(
             "INSERT INTO purchase_orders (request_id, supplier_id, product_id, quantity, "
-            "unit_price, total_amount, required_approval) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+            "unit_price, total_amount, required_approval, thread_id) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s, %s) RETURNING id",
             (request_id, supplier_id, product_id, quantity,
-             unit_price, total_amount, required_approval),
+             unit_price, total_amount, required_approval, thread_id),
         ).fetchone()
     return row["id"]
 
@@ -97,3 +97,19 @@ def decide_purchase_order(po_id: int, status: str, approver: str,
             (status, approver, rejection_reason, po_id),
         )
         return cur.rowcount
+
+def get_pending_orders() -> list[dict]:
+    with _conn() as conn:
+        return conn.execute(
+            "SELECT id, thread_id FROM purchase_orders "
+            "WHERE status = 'pending_approval' AND thread_id IS NOT NULL ORDER BY id"
+        ).fetchall()
+
+
+def get_order(po_id: int) -> dict | None:
+    with _conn() as conn:
+        return conn.execute(
+            "SELECT id, thread_id, status, required_approval "
+            "FROM purchase_orders WHERE id = %s",
+            (po_id,),
+        ).fetchone()

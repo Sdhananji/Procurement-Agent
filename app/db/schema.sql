@@ -52,6 +52,7 @@ CREATE TABLE purchase_orders (
     approved_at TIMESTAMP,
     required_approval TEXT,
     rejection_reason TEXT,
+    thread_id TEXT,
     created_at TIMESTAMP DEFAULT NOW()
 );
 

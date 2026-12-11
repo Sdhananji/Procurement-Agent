@@ -19,7 +19,7 @@ def after_compare(state: ProcurementState) -> str:
     return "end" if state.get("needs_human_review") else "explain"
 
 
-def build_graph():
+def build_graph(checkpointer = None):
     graph = StateGraph(ProcurementState)
 
     graph.add_node("intake", intake_node)
@@ -49,5 +49,5 @@ def build_graph():
     graph.add_edge("approval", "finalise")
     graph.add_edge("finalise", END)
 
-    return graph.compile(checkpointer=MemorySaver())    
+    return graph.compile(checkpointer= checkpointer or MemorySaver())    
     

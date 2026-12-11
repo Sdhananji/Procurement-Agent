@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_core.runnables import RunnableConfig
 
 from app.config import GEMINI_MODEL
 from app.db import queries
@@ -14,7 +15,9 @@ from langgraph.types import interrupt
 from app.policy import minimum_approval_level, stricter, can_approve
 from app.rag.retriever import search_policy
 
-llm = ChatGoogleGenerativeAI(model=GEMINI_MODEL, temperature=0)
+from app.llm import get_llm, structured
+
+llm = get_llm()
 
 
 class ParsedRequest(BaseModel):
@@ -29,7 +32,7 @@ class ParsedRequest(BaseModel):
     )
 
 
-parser = llm.with_structured_output(ParsedRequest)
+parser = structured(llm, ParsedRequest)
 
 
 def intake_node(state: ProcurementState) -> dict:
@@ -179,7 +182,7 @@ class PolicyAssessment(BaseModel):
     )
 
 
-policy_parser = llm.with_structured_output(PolicyAssessment)
+policy_parser = structured(llm, PolicyAssessment)
 
 
 def policy_check_node(state: ProcurementState) -> dict:
@@ -230,9 +233,10 @@ Use only the clauses above. Do not invent rules."""
     return {"policy_result": result}
 
 
-def draft_po_node(state: ProcurementState) -> dict:
+def draft_po_node(state: ProcurementState, config: RunnableConfig) -> dict:
     best = state["recommended_supplier"]
     level = state["policy_result"]["required_approval_level"]
+    thread_id = config["configurable"]["thread_id"]
 
     po_id = queries.create_purchase_order(
         request_id=state["request_id"],
@@ -242,6 +246,7 @@ def draft_po_node(state: ProcurementState) -> dict:
         unit_price=best["unit_price"],
         total_amount=best["total_cost"],
         required_approval=level,
+        thread_id = thread_id,
     )
     queries.log_event("purchase_order", po_id, "po_drafted", "draft_po_node",
                       {"supplier": best["supplier_name"], "total": best["total_cost"],
