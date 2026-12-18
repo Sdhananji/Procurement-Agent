@@ -3,7 +3,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from app.graph.state import ProcurementState
 from app.graph.nodes import (
     intake_node, stock_check_node, compare_node, explain_node,
-    policy_check_node, draft_po_node, approval_node, finalise_node,
+    policy_check_node, draft_po_node, approval_node, finalise_node, execute_node
 )
 
 
@@ -17,6 +17,9 @@ def after_stock(state: ProcurementState) -> str:
 
 def after_compare(state: ProcurementState) -> str:
     return "end" if state.get("needs_human_review") else "explain"
+
+def after_finalise(state: ProcurementState) -> str:
+    return "execute" if state.get("approval_status") == "approved" else "end"
 
 
 def build_graph(checkpointer = None):
@@ -47,7 +50,11 @@ def build_graph(checkpointer = None):
     graph.add_edge("policy_check", "draft_po")
     graph.add_edge("draft_po", "approval")
     graph.add_edge("approval", "finalise")
-    graph.add_edge("finalise", END)
+    graph.add_node("execute", execute_node)
+    graph.add_conditional_edges(
+        "finalise", after_finalise, {"execute": "execute", "end": END}
+    )
+    graph.add_edge("execute", END)
 
     return graph.compile(checkpointer= checkpointer or MemorySaver())    
     

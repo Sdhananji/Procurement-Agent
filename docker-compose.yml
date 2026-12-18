@@ -11,5 +11,31 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./app/db/schema.sql:/docker-entrypoint-initdb.d/schema.sql
+
+      
+  mailpit:
+    image: axllent/mailpit
+    container_name: procurement_mail
+    ports: 
+      - "18025:8025"   # web inbox
+      - "1025:1025"   # SMTP
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n
+    container_name: procurement_n8n
+    ports:
+      - "5678:5678"
+    environment:
+      GENERIC_TIMEZONE: Asia/Colombo
+      TZ: Asia/Colombo
+      WEBHOOK_URL: http://localhost:5678/
+    volumes:
+      - n8n_data:/home/node/.n8n
+    depends_on:
+      - mailpit
+
 volumes:
   pgdata:
+  n8n_data:
+
+  

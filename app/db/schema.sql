@@ -16,7 +16,8 @@ CREATE TABLE stock (
 CREATE TABLE suppliers (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL,
-    reliability_score NUMERIC(3,2) DEFAULT 0.80   -- 0 to 1
+    reliability_score NUMERIC(3,2) DEFAULT 0.80,   -- 0 to 1
+    email TEXT
 );
 
 CREATE TABLE quotations (
@@ -53,6 +54,10 @@ CREATE TABLE purchase_orders (
     required_approval TEXT,
     rejection_reason TEXT,
     thread_id TEXT,
+    execution_status TEXT NOT NULL DEFAULT 'not_sent',
+    execution_ref TEXT,
+    execution_error TEXT,
+    executed_at TIMESTAMP,
     created_at TIMESTAMP DEFAULT NOW()
 );
 

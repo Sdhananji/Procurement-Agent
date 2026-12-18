@@ -10,6 +10,10 @@ GOOGLE_API_KEY = os.getenv("GOOGLE_API_KEY")
 DATABASE_URL = os.getenv("DATABASE_URL")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
+N8N_WEBHOOK_URL = os.getenv("N8N_WEBHOOK_URL", "http://localhost:5678/webhook/po-approved")
+N8N_WEBHOOK_SECRET = os.getenv("N8N_WEBHOOK_SECRET")
+EXECUTION_TIMEOUT = 30   # seconds
+
 
 
 # How much each factor matters when ranking suppliers. Must add up to 1.0.

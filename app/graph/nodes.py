@@ -1,27 +1,37 @@
-from pydantic import BaseModel, Field
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_core.runnables import RunnableConfig
-
-from app.config import GEMINI_MODEL
-from app.db import queries
-from app.graph.state import ProcurementState
+import difflib
 import json
-from app.scoring import rank_quotations
-
 from typing import Literal
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
+from pydantic import BaseModel, Field
 
-from app.policy import minimum_approval_level, stricter, can_approve
-from app.rag.retriever import search_policy
-
+from app.config import MIN_RELIABILITY, SCORING_WEIGHTS
+from app.db import queries
+from app.execution import execute_po
+from app.graph.state import ProcurementState
 from app.llm import get_llm, structured
+from app.policy import can_approve, minimum_approval_level, stricter
+from app.rag.retriever import search_policy
+from app.scoring import rank_quotations
+
+MAX_DELIVERY_DAYS = 21  # policy clause P3
 
 llm = get_llm()
 
 
+# --------------------------------------------------------------------------
+# Intake: free text -> structured request (LLM proposes, code verifies)
+# --------------------------------------------------------------------------
+
 class ParsedRequest(BaseModel):
-    sku: str | None = Field(None, description="SKU chosen from the catalog, or null")
+    product_text: str | None = Field(
+        None, description="The product exactly as the employee wrote it, e.g. "
+                          "\"Men's Black School Shoes\". Null if no product is mentioned"
+    )
+    sku: str | None = Field(
+        None, description="SKU from the catalog ONLY if certain, otherwise null. Never invent one"
+    )
     quantity: int | None = Field(None, description="Number of pairs requested, or null")
     branch: str | None = Field(None, description="Branch name from the list, or null")
     needs_clarification: bool = Field(
@@ -33,6 +43,45 @@ class ParsedRequest(BaseModel):
 
 
 parser = structured(llm, ParsedRequest)
+
+
+def _match_product(products: list[dict], sku: str | None, text: str | None):
+    """Returns (product, options). product is set only when exactly one item matches."""
+    # 1. An exact SKU or exact product name wins
+    for value in (sku, text):
+        key = (value or "").strip().lower()
+        if not key:
+            continue
+        for p in products:
+            if key in (p["sku"].lower(), p["name"].lower()):
+                return p, []
+
+    key = (text or "").strip().lower()
+    if not key:
+        return None, []
+
+    # 2. Partial name match: "black school shoes" matches "Men's Black School Shoes"
+    hits = [p for p in products
+            if key in p["name"].lower() or p["name"].lower() in key]
+    if len(hits) == 1:
+        return hits[0], []
+    if len(hits) > 1:                       # e.g. just "shoes": ask which one
+        return None, hits
+
+    # 3. Close spelling: tolerates small typos
+    names = {p["name"].lower(): p for p in products}
+    close = difflib.get_close_matches(key, list(names), n=1, cutoff=0.75)
+    return (names[close[0]], []) if close else (None, [])
+
+
+def _match_branch(branches: list[str], value: str | None) -> str | None:
+    if not value:
+        return None
+    key = value.strip().lower()
+    for b in branches:
+        if b.lower() == key or b.lower() in key:   # "Colombo branch" still matches
+            return b
+    return None
 
 
 def intake_node(state: ProcurementState) -> dict:
@@ -48,33 +97,44 @@ Product catalog:
 Branches: {", ".join(branches)}
 
 Rules:
-- Choose the sku ONLY from the catalog above.
-- If the product, quantity or branch is missing or unclear, set
-  needs_clarification to true and ask one short question. Do not guess.
+- product_text: copy the product words from the request exactly as the employee wrote them.
+  Employees do not know SKU codes, so never ask for one.
+- sku: fill it ONLY if the product clearly matches a catalog item above, using the exact code
+  from the catalog. If unsure, leave it null. Never invent a code.
+- Choose the branch ONLY from the branch list above.
+- Set needs_clarification to true ONLY if the product, quantity or branch is missing.
 
 Request: {state["request_text"]}"""
 
     parsed = parser.invoke(prompt)
 
     # Never trust LLM output blindly: validate it with code.
-    product = next((p for p in products if p["sku"] == parsed.sku), None)
-    valid = (
-        product is not None
-        and parsed.branch in branches
-        and parsed.quantity is not None
-        and parsed.quantity > 0
-    )
+    product, options = _match_product(products, parsed.sku, parsed.product_text)
+    branch = _match_branch(branches, parsed.branch)
+    quantity_ok = parsed.quantity is not None and parsed.quantity > 0
 
-    if parsed.needs_clarification or not valid:
-        question = parsed.clarification_question or (
-            "Please tell me the product, quantity and branch."
-        )
-        return {"needs_clarification": True, "message": question}
+    missing = []
+    if product is None:
+        if options:
+            names = ", ".join(p["name"] for p in options)
+            missing.append(f"which product (did you mean: {names}?)")
+        else:
+            missing.append("which product (for example 'Men's Black School Shoes')")
+    if not quantity_ok:
+        missing.append("how many pairs")
+    if branch is None:
+        missing.append(f"which branch ({', '.join(branches)})")
 
-    request_id = queries.create_request(state["request_text"], parsed.branch)
+    if missing:
+        return {
+            "needs_clarification": True,
+            "message": "Please tell me " + ", ".join(missing) + ".",
+        }
+
+    request_id = queries.create_request(state["request_text"], branch)
     queries.log_event(
         "purchase_request", request_id, "request_parsed", "intake_node",
-        {"sku": parsed.sku, "quantity": parsed.quantity, "branch": parsed.branch},
+        {"sku": product["sku"], "quantity": parsed.quantity, "branch": branch},
     )
 
     return {
@@ -83,9 +143,14 @@ Request: {state["request_text"]}"""
         "product_id": product["id"],
         "product_name": product["name"],
         "quantity_requested": parsed.quantity,
-        "branch": parsed.branch,
+        "branch": branch,
         "needs_clarification": False,
     }
+
+
+# --------------------------------------------------------------------------
+# Stock check: plain database lookup and arithmetic
+# --------------------------------------------------------------------------
 
 def stock_check_node(state: ProcurementState) -> dict:
     row = queries.get_stock(state["product_id"], state["branch"])
@@ -108,8 +173,12 @@ def stock_check_node(state: ProcurementState) -> dict:
             "message": message}
 
 
+# --------------------------------------------------------------------------
+# Compare: deterministic scoring (no LLM)
+# --------------------------------------------------------------------------
+
 def _as_text(content) -> str:
-    """Gemini sometimes returns a list of content blocks instead of a plain string."""
+    """Some models return a list of content blocks instead of a plain string."""
     if isinstance(content, str):
         return content
     return "".join(
@@ -139,7 +208,7 @@ def compare_node(state: ProcurementState) -> dict:
     best = ranked[0]
     queries.log_event(
         "purchase_request", state["request_id"], "suppliers_ranked", "compare_node",
-        {"weights_used": "see config", "ranked": ranked, "rejected": rejected},
+        {"weights_used": SCORING_WEIGHTS, "ranked": ranked, "rejected": rejected},
     )
     return {
         "quotations": quotations,
@@ -147,6 +216,17 @@ def compare_node(state: ProcurementState) -> dict:
         "recommended_supplier": best,
         "needs_human_review": False,
     }
+
+
+# --------------------------------------------------------------------------
+# Explain: the LLM only turns an already-made decision into plain language
+# --------------------------------------------------------------------------
+
+def _fallback_explanation(state: ProcurementState) -> str:
+    best = state["recommended_supplier"]
+    return (f"Recommended: {best['supplier_name']} at Rs {best['unit_price']:,.2f} per pair, "
+            f"{best['delivery_days']} days delivery, total Rs {best['total_cost']:,.2f} "
+            f"(score {best['total_score']}).")
 
 
 def explain_node(state: ProcurementState) -> dict:
@@ -167,8 +247,17 @@ Write at most 4 sentences in plain business English:
 - Mention one trade-off versus the runner-up if there is one.
 Do not invent any figure that is not in the data above."""
 
-    text = _as_text(llm.invoke(prompt).content)
+    try:
+        text = _as_text(llm.invoke(prompt).content)
+    except Exception:
+        # The explanation is a nice-to-have: a model outage must not stop the order.
+        text = _fallback_explanation(state)
     return {"recommendation_text": text, "message": text}
+
+
+# --------------------------------------------------------------------------
+# Policy check: RAG reads the policy, code guarantees the bar is never lowered
+# --------------------------------------------------------------------------
 
 class PolicyAssessment(BaseModel):
     required_approval_level: Literal["manager", "finance_manager", "director"] = Field(
@@ -216,22 +305,48 @@ Use only the clauses above. Do not invent rules."""
 
     assessment = policy_parser.invoke(prompt)
 
-    # The LLM reads the policy; code guarantees the bar can never be lowered.
+    # The LLM reads the policy; code guarantees the approval bar can never be lowered.
     floor = minimum_approval_level(total, best["reliability_score"])
     final_level = stricter(assessment.required_approval_level, floor)
+
+    # Required warnings come from code too, so a weak model cannot skip them.
+    code_warnings: list[str] = []
+    covered: set[str] = {"P1"}
+    if best["reliability_score"] < MIN_RELIABILITY:
+        code_warnings.append(
+            f"Supplier reliability is {best['reliability_score']}, "
+            f"below {MIN_RELIABILITY} (policy P2)."
+        )
+        covered.add("P2")
+    if best["delivery_days"] > MAX_DELIVERY_DAYS:
+        code_warnings.append(
+            f"Delivery takes {best['delivery_days']} days, "
+            f"over the {MAX_DELIVERY_DAYS}-day limit (policy P3)."
+        )
+        covered.add("P3")
+
+    # Keep the model's extra warnings unless they just repeat a code warning.
+    extra = [w for w in assessment.warnings
+             if not any(clause in w for clause in ("P2", "P3") if clause in covered)]
+    warnings = code_warnings + extra
+    applicable = sorted(set(assessment.applicable_clauses) | covered)
 
     result = {
         "required_approval_level": final_level,
         "llm_level": assessment.required_approval_level,
         "code_floor": floor,
         "clauses_retrieved": [c["clause_id"] for c in clauses],
-        "applicable_clauses": assessment.applicable_clauses,
-        "warnings": assessment.warnings,
+        "applicable_clauses": applicable,
+        "warnings": warnings,
     }
     queries.log_event("purchase_request", state["request_id"],
                       "policy_checked", "policy_check_node", result)
     return {"policy_result": result}
 
+
+# --------------------------------------------------------------------------
+# Draft PO: creates the order once, before the approval pause
+# --------------------------------------------------------------------------
 
 def draft_po_node(state: ProcurementState, config: RunnableConfig) -> dict:
     best = state["recommended_supplier"]
@@ -246,7 +361,7 @@ def draft_po_node(state: ProcurementState, config: RunnableConfig) -> dict:
         unit_price=best["unit_price"],
         total_amount=best["total_cost"],
         required_approval=level,
-        thread_id = thread_id,
+        thread_id=thread_id,
     )
     queries.log_event("purchase_order", po_id, "po_drafted", "draft_po_node",
                       {"supplier": best["supplier_name"], "total": best["total_cost"],
@@ -262,6 +377,10 @@ def draft_po_node(state: ProcurementState, config: RunnableConfig) -> dict:
         "status": "pending_approval",
     }}
 
+
+# --------------------------------------------------------------------------
+# Approval: the graph pauses here until a human decides
+# --------------------------------------------------------------------------
 
 def approval_node(state: ProcurementState) -> dict:
     po = state["purchase_order"]
@@ -297,6 +416,10 @@ def approval_node(state: ProcurementState) -> dict:
     }
 
 
+# --------------------------------------------------------------------------
+# Finalise: the only place a PO status changes to approved or rejected
+# --------------------------------------------------------------------------
+
 def finalise_node(state: ProcurementState) -> dict:
     status = state["approval_status"]
     po = state["purchase_order"]
@@ -319,7 +442,21 @@ def finalise_node(state: ProcurementState) -> dict:
                       {"comment": comment})
 
     if status == "approved":
-        text = f"PO #{po['id']} approved by {approver}. Ready for execution."
+        text = f"PO #{po['id']} approved by {approver}."
     else:
         text = f"PO #{po['id']} rejected by {approver}. Reason: {comment or 'none given'}."
     return {"message": text, "purchase_order": {**po, "status": status}}
+
+
+# --------------------------------------------------------------------------
+# Execute: send the approved PO to n8n (idempotent, never raises)
+# --------------------------------------------------------------------------
+
+def execute_node(state: ProcurementState) -> dict:
+    po = state["purchase_order"]
+    result = execute_po(po["id"])
+    base = state.get("message", "")
+    return {
+        "message": f"{base} {result['message']}".strip(),
+        "purchase_order": {**po, "execution_status": result["status"]},
+    }

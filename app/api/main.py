@@ -14,6 +14,7 @@ from app.config import DATABASE_URL
 from app.db import queries
 from app.graph.builder import build_graph
 from app.policy import can_approve
+from app.execution import execute_po
 
 log = logging.getLogger("procurement")
 
@@ -128,4 +129,22 @@ def decide(po_id: int, body: Decision):
 
     result = graph.invoke(Command(resume=body.model_dump()), _config(order["thread_id"]))
     final = queries.get_order(po_id)
-    return {"po_id": po_id, "status": final["status"], "message": result.get("message", "")}
+    return {"po_id": po_id, "status": final["status"],
+            "execution_status": final["execution_status"],
+            "message": result.get("message", "")}
+
+@app.post("/orders/{po_id}/execute")
+def retry_execution(po_id: int):
+    order = queries.get_order(po_id)
+    if not order:
+        raise HTTPException(404, "Purchase order not found.")
+    if order["status"] != "approved":
+        raise HTTPException(409, f"PO #{po_id} is {order['status']}, so it cannot be sent.")
+    if order["execution_status"] == "uncertain":
+        raise HTTPException(
+            409, "The earlier attempt timed out and may have been delivered. "
+                 "Check the supplier before retrying."
+        )
+    result = execute_po(po_id)
+    return {"po_id": po_id, "execution_status": result["status"],
+            "message": result["message"]}

@@ -109,7 +109,50 @@ def get_pending_orders() -> list[dict]:
 def get_order(po_id: int) -> dict | None:
     with _conn() as conn:
         return conn.execute(
-            "SELECT id, thread_id, status, required_approval "
+            "SELECT id, thread_id, status, required_approval, execution_status "
             "FROM purchase_orders WHERE id = %s",
+            (po_id,),
+        ).fetchone()
+    
+def claim_execution(po_id: int) -> bool:
+    """Atomically move an approved order to 'sending'. Only one caller can win."""
+    with _conn() as conn:
+        cur = conn.execute(
+            "UPDATE purchase_orders SET execution_status = 'sending' "
+            "WHERE id = %s AND status = 'approved' "
+            "AND execution_status IN ('not_sent', 'failed')",
+            (po_id,),
+        )
+        return cur.rowcount == 1
+
+
+def set_execution_result(po_id: int, status: str, ref: str | None = None,
+                         error: str | None = None) -> None:
+    with _conn() as conn:
+        conn.execute(
+            "UPDATE purchase_orders SET execution_status = %s, execution_ref = %s, "
+            "execution_error = %s, "
+            "executed_at = CASE WHEN %s = 'sent' THEN NOW() ELSE executed_at END "
+            "WHERE id = %s",
+            (status, ref, error, status, po_id),
+        )
+
+
+def get_order_for_execution(po_id: int) -> dict | None:
+    with _conn() as conn:
+        return conn.execute(
+            """
+            SELECT po.id AS po_id, po.quantity,
+                   po.unit_price::float AS unit_price,
+                   po.total_amount::float AS total_amount,
+                   po.approved_by, po.approved_at::text AS approved_at,
+                   s.id AS supplier_id, s.name AS supplier_name, s.email AS supplier_email,
+                   p.sku, p.name AS product_name, r.branch
+            FROM purchase_orders po
+            JOIN suppliers s ON s.id = po.supplier_id
+            JOIN products p ON p.id = po.product_id
+            JOIN purchase_requests r ON r.id = po.request_id
+            WHERE po.id = %s
+            """,
             (po_id,),
         ).fetchone()
