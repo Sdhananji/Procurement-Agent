@@ -16,6 +16,14 @@ from app.graph.builder import build_graph
 from app.policy import can_approve
 from app.execution import execute_po
 
+import os
+from datetime import date
+
+from fastapi import File, UploadFile
+from langchain_google_genai.chat_models import GoogleRateLimitError
+
+from app.extraction.quotation import DocumentError, extract_quotation
+
 log = logging.getLogger("procurement")
 
 
@@ -148,3 +156,70 @@ def retry_execution(po_id: int):
     result = execute_po(po_id)
     return {"po_id": po_id, "execution_status": result["status"],
             "message": result["message"]}
+
+MAX_PDF_BYTES = 5 * 1024 * 1024
+
+
+class QuotationIn(BaseModel):
+    supplier_id: int
+    product_id: int
+    unit_price: float = Field(gt=0, lt=10_000_000)
+    delivery_days: int = Field(gt=0, le=365)
+    min_order_qty: int = Field(1, ge=1, le=1_000_000)
+    valid_until: date | None = None
+    source_file: str | None = Field(None, max_length=100)
+    confirmed_by: str = Field(min_length=1, max_length=80)
+
+
+@app.get("/suppliers")
+def list_suppliers():
+    return queries.get_suppliers()
+
+
+@app.get("/products")
+def list_products():
+    return queries.get_products()
+
+
+@app.post("/quotations/extract")
+def extract_quotation_endpoint(file: UploadFile = File(...)):
+    """Preview only: nothing is written to the database."""
+    name = os.path.basename(file.filename or "quotation.pdf")[:100]
+    if not name.lower().endswith(".pdf"):
+        raise HTTPException(415, "Only PDF files are accepted.")
+    data = file.file.read(MAX_PDF_BYTES + 1)
+    if len(data) > MAX_PDF_BYTES:
+        raise HTTPException(413, "The file is larger than 5 MB.")
+    try:
+        return extract_quotation(data, name)
+    except DocumentError as e:
+        raise HTTPException(422, str(e))
+    except GoogleRateLimitError:
+        raise HTTPException(429, "The AI service has reached its usage limit. Try again later.")
+    except Exception:
+        log.exception("Quotation extraction failed")
+        raise HTTPException(502, "The document could not be processed right now.")
+
+
+@app.post("/quotations")
+def save_quotation(body: QuotationIn):
+    """Saves a quotation a person has reviewed. Everything is re-checked here."""
+    if body.supplier_id not in {s["id"] for s in queries.get_suppliers()}:
+        raise HTTPException(422, "Unknown supplier.")
+    if body.product_id not in {p["id"] for p in queries.get_products()}:
+        raise HTTPException(422, "Unknown product.")
+    if body.valid_until and body.valid_until < date.today():
+        raise HTTPException(422, "This quotation has already expired.")
+
+    quotation_id = queries.save_quotation(
+        body.supplier_id, body.product_id, body.unit_price, body.delivery_days,
+        body.min_order_qty,
+        body.valid_until.isoformat() if body.valid_until else None,
+        body.source_file,
+    )
+    queries.log_event(
+        "quotation", quotation_id, "quotation_saved", body.confirmed_by,
+        {"supplier_id": body.supplier_id, "product_id": body.product_id,
+         "unit_price": body.unit_price, "source_file": body.source_file},
+    )
+    return {"quotation_id": quotation_id}

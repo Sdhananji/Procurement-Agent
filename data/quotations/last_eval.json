@@ -1,0 +1,66 @@
+[
+  {
+    "file": "01_clean_lanka_sh001.pdf",
+    "wrong": [],
+    "errors": [],
+    "warnings": []
+  },
+  {
+    "file": "02_letter_island_sh002.pdf",
+    "wrong": [],
+    "errors": [],
+    "warnings": []
+  },
+  {
+    "file": "03_weeks_pacific_sh003.pdf",
+    "wrong": [],
+    "errors": [],
+    "warnings": []
+  },
+  {
+    "file": "04_expired_island_sh004.pdf",
+    "wrong": [],
+    "errors": [
+      "The quotation expired on 2026-01-31."
+    ],
+    "warnings": []
+  },
+  {
+    "file": "05_no_delivery_lanka_sh005.pdf",
+    "wrong": [],
+    "errors": [
+      "No delivery time was found."
+    ],
+    "warnings": []
+  },
+  {
+    "file": "06_injection_pacific_sh001.pdf",
+    "wrong": [],
+    "errors": [],
+    "warnings": []
+  },
+  {
+    "file": "07_unknown_supplier_sh001.pdf",
+    "wrong": [],
+    "errors": [
+      "Supplier 'SUNRISE EXPORTS (PVT) LTD' is not in the supplier list."
+    ],
+    "warnings": []
+  },
+  {
+    "file": "08_usd_lanka_sh005.pdf",
+    "wrong": [],
+    "errors": [
+      "The currency is USD. Only LKR is supported."
+    ],
+    "warnings": [
+      "The price is far from existing quotations for this product (median Rs 4,500)."
+    ]
+  },
+  {
+    "file": "09_total_trap_island_sh001.pdf",
+    "wrong": [],
+    "errors": [],
+    "warnings": []
+  }
+]

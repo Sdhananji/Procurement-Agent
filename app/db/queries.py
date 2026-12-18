@@ -67,7 +67,7 @@ def get_quotations(product_id: int) -> list[dict]:
                    q.valid_until::text AS valid_until
             FROM quotations q
             JOIN suppliers s ON s.id = q.supplier_id
-            WHERE q.product_id = %s
+            WHERE q.product_id = %s AND q.is_active
             """,
             (product_id,),
         ).fetchall()
@@ -156,3 +156,40 @@ def get_order_for_execution(po_id: int) -> dict | None:
             """,
             (po_id,),
         ).fetchone()
+
+def get_suppliers() -> list[dict]:
+    with _conn() as conn:
+        return conn.execute("SELECT id, name FROM suppliers ORDER BY id").fetchall()
+
+
+def get_active_prices() -> dict[int, list[float]]:
+    """Existing unit prices per product, used to spot implausible new quotations."""
+    with _conn() as conn:
+        rows = conn.execute(
+            "SELECT product_id, unit_price::float AS unit_price "
+            "FROM quotations WHERE is_active"
+        ).fetchall()
+    prices: dict[int, list[float]] = {}
+    for r in rows:
+        prices.setdefault(r["product_id"], []).append(r["unit_price"])
+    return prices
+
+
+def save_quotation(supplier_id: int, product_id: int, unit_price: float,
+                   delivery_days: int, min_order_qty: int,
+                   valid_until: str | None, source_file: str | None) -> int:
+    """Saves the new quotation and retires older ones from the same supplier, atomically."""
+    with _conn() as conn:
+        conn.execute(
+            "UPDATE quotations SET is_active = FALSE "
+            "WHERE supplier_id = %s AND product_id = %s AND is_active",
+            (supplier_id, product_id),
+        )
+        row = conn.execute(
+            "INSERT INTO quotations (supplier_id, product_id, unit_price, delivery_days, "
+            "min_order_qty, valid_until, source_file) "
+            "VALUES (%s, %s, %s, %s, %s, %s::date, %s) RETURNING id",
+            (supplier_id, product_id, unit_price, delivery_days,
+             min_order_qty, valid_until, source_file),
+        ).fetchone()
+    return row["id"]

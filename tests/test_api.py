@@ -20,3 +20,17 @@ def test_unknown_order_returns_404():
             json={"approved": True, "role": "manager", "approver": "Test"},
         )
         assert r.status_code == 404
+
+def test_non_pdf_upload_is_rejected():
+    with TestClient(app) as client:
+        r = client.post("/quotations/extract",
+                        files={"file": ("notes.txt", b"hello", "text/plain")})
+        assert r.status_code == 415
+
+
+def test_negative_price_is_rejected():
+    with TestClient(app) as client:
+        r = client.post("/quotations", json={
+            "supplier_id": 1, "product_id": 1, "unit_price": -5,
+            "delivery_days": 10, "confirmed_by": "Tester"})
+        assert r.status_code == 422

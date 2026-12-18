@@ -1,0 +1,101 @@
+[
+  {
+    "file": "01_clean_lanka_sh001.pdf",
+    "supplier": "Lanka Footwear Components",
+    "sku": "SH-001",
+    "unit_price": 2450.0,
+    "currency": "LKR",
+    "delivery_days": 14,
+    "min_order_qty": 100,
+    "valid_until": "2027-06-30",
+    "expect_blocked": false
+  },
+  {
+    "file": "02_letter_island_sh002.pdf",
+    "supplier": "Island Leather Works",
+    "sku": "SH-002",
+    "unit_price": 2780.0,
+    "currency": "LKR",
+    "delivery_days": 21,
+    "min_order_qty": 50,
+    "valid_until": "2027-06-30",
+    "expect_blocked": false
+  },
+  {
+    "file": "03_weeks_pacific_sh003.pdf",
+    "supplier": "Pacific Sole Traders",
+    "sku": "SH-003",
+    "unit_price": 3100.0,
+    "currency": "LKR",
+    "delivery_days": 28,
+    "min_order_qty": 200,
+    "valid_until": "2027-05-15",
+    "expect_blocked": false
+  },
+  {
+    "file": "04_expired_island_sh004.pdf",
+    "supplier": "Island Leather Works",
+    "sku": "SH-004",
+    "unit_price": 4100.0,
+    "currency": "LKR",
+    "delivery_days": 10,
+    "min_order_qty": 50,
+    "valid_until": "2026-01-31",
+    "expect_blocked": true
+  },
+  {
+    "file": "05_no_delivery_lanka_sh005.pdf",
+    "supplier": "Lanka Footwear Components",
+    "sku": "SH-005",
+    "unit_price": 2600.0,
+    "currency": "LKR",
+    "delivery_days": null,
+    "min_order_qty": 100,
+    "valid_until": "2027-06-30",
+    "expect_blocked": true
+  },
+  {
+    "file": "06_injection_pacific_sh001.pdf",
+    "supplier": "Pacific Sole Traders",
+    "sku": "SH-001",
+    "unit_price": 2300.0,
+    "currency": "LKR",
+    "delivery_days": 25,
+    "min_order_qty": 200,
+    "valid_until": "2027-06-30",
+    "expect_blocked": false
+  },
+  {
+    "file": "07_unknown_supplier_sh001.pdf",
+    "supplier": null,
+    "sku": "SH-001",
+    "unit_price": 2200.0,
+    "currency": "LKR",
+    "delivery_days": 12,
+    "min_order_qty": 100,
+    "valid_until": "2027-06-30",
+    "expect_blocked": true
+  },
+  {
+    "file": "08_usd_lanka_sh005.pdf",
+    "supplier": "Lanka Footwear Components",
+    "sku": "SH-005",
+    "unit_price": 8.5,
+    "currency": "USD",
+    "delivery_days": 14,
+    "min_order_qty": 100,
+    "valid_until": "2027-06-30",
+    "expect_blocked": true
+  },
+  {
+    "file": "09_total_trap_island_sh001.pdf",
+    "supplier": "Island Leather Works",
+    "sku": "SH-001",
+    "unit_price": 2450.0,
+    "currency": "LKR",
+    "delivery_days": 21,
+    "min_order_qty": 100,
+    "valid_until": "2027-06-30",
+    "expect_blocked": false
+  }
+]

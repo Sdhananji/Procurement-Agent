@@ -9,7 +9,7 @@ st.title("Procurement Agent")
 st.caption("Employees submit requests. The agent prepares a purchase order. "
            "A manager approves or rejects it.")
 
-tab_emp, tab_mgr = st.tabs(["Employee: new request", "Manager: approvals"])
+tab_emp, tab_mgr, tab_quote = st.tabs(["Employee: new request", "Manager: approvals", "Buyer: quotations"])
 
 
 def call_api(method: str, path: str, **kwargs):
@@ -96,3 +96,64 @@ with tab_mgr:
                     if result:
                         st.session_state["flash"] = result["message"]
                         st.rerun()
+
+with tab_quote:
+    st.caption("Upload a supplier quotation (PDF). The agent reads it, and you review "
+               "the details before anything is saved.")
+    suppliers = call_api("GET", "/suppliers") or []
+    products = call_api("GET", "/products") or []
+    sup_names = {s["id"]: s["name"] for s in suppliers}
+    prod_names = {p["id"]: f"{p['name']} ({p['sku']})" for p in products}
+
+    uploaded = st.file_uploader("Quotation PDF", type=["pdf"])
+    if uploaded and st.button("Extract details"):
+        with st.spinner("Reading the document..."):
+            st.session_state["quote"] = call_api(
+                "POST", "/quotations/extract",
+                files={"file": (uploaded.name, uploaded.getvalue(), "application/pdf")},
+            )
+
+    q = st.session_state.get("quote")
+    if q:
+        for e in q["errors"]:
+            st.error(e)
+        for w in q["warnings"]:
+            st.warning(w)
+        ex = q["extracted"]
+        sup_ids, prod_ids = list(sup_names), list(prod_names)
+
+        with st.form("save_quotation"):
+            supplier_id = st.selectbox(
+                "Supplier", sup_ids, format_func=sup_names.get,
+                index=sup_ids.index(q["supplier_id"]) if q["supplier_id"] in sup_ids else None)
+            product_id = st.selectbox(
+                "Product", prod_ids, format_func=prod_names.get,
+                index=prod_ids.index(q["product_id"]) if q["product_id"] in prod_ids else None)
+            price = st.number_input("Unit price (Rs)", min_value=0.0, step=10.0,
+                                    value=float(ex["unit_price"] or 0.0))
+            days = st.number_input("Delivery days", min_value=1, step=1,
+                                   value=int(ex["delivery_days"] or 1))
+            moq = st.number_input("Minimum order quantity", min_value=1, step=1,
+                                  value=int(ex["min_order_qty"] or 1))
+            valid_until = st.text_input("Valid until (YYYY-MM-DD)",
+                                        value=ex["valid_until"] or "")
+            reviewer = st.text_input("Your name")
+            save = st.form_submit_button("Save quotation", type="primary")
+
+        if save:
+            if supplier_id is None or product_id is None:
+                st.warning("Please choose the supplier and the product.")
+            elif not reviewer.strip():
+                st.warning("Please enter your name.")
+            else:
+                result = call_api("POST", "/quotations", json={
+                    "supplier_id": supplier_id, "product_id": product_id,
+                    "unit_price": price, "delivery_days": int(days),
+                    "min_order_qty": int(moq),
+                    "valid_until": valid_until.strip() or None,
+                    "source_file": q["file_name"], "confirmed_by": reviewer.strip(),
+                })
+                if result:
+                    st.success(f"Quotation #{result['quotation_id']} saved. "
+                               "It will be used for the next purchase request.")
+                    st.session_state.pop("quote", None)

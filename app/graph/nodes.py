@@ -15,6 +15,8 @@ from app.policy import can_approve, minimum_approval_level, stricter
 from app.rag.retriever import search_policy
 from app.scoring import rank_quotations
 
+from app.matching import match_branch as _match_branch, match_product as _match_product 
+
 MAX_DELIVERY_DAYS = 21  # policy clause P3
 
 llm = get_llm()
@@ -43,46 +45,6 @@ class ParsedRequest(BaseModel):
 
 
 parser = structured(llm, ParsedRequest)
-
-
-def _match_product(products: list[dict], sku: str | None, text: str | None):
-    """Returns (product, options). product is set only when exactly one item matches."""
-    # 1. An exact SKU or exact product name wins
-    for value in (sku, text):
-        key = (value or "").strip().lower()
-        if not key:
-            continue
-        for p in products:
-            if key in (p["sku"].lower(), p["name"].lower()):
-                return p, []
-
-    key = (text or "").strip().lower()
-    if not key:
-        return None, []
-
-    # 2. Partial name match: "black school shoes" matches "Men's Black School Shoes"
-    hits = [p for p in products
-            if key in p["name"].lower() or p["name"].lower() in key]
-    if len(hits) == 1:
-        return hits[0], []
-    if len(hits) > 1:                       # e.g. just "shoes": ask which one
-        return None, hits
-
-    # 3. Close spelling: tolerates small typos
-    names = {p["name"].lower(): p for p in products}
-    close = difflib.get_close_matches(key, list(names), n=1, cutoff=0.75)
-    return (names[close[0]], []) if close else (None, [])
-
-
-def _match_branch(branches: list[str], value: str | None) -> str | None:
-    if not value:
-        return None
-    key = value.strip().lower()
-    for b in branches:
-        if b.lower() == key or b.lower() in key:   # "Colombo branch" still matches
-            return b
-    return None
-
 
 def intake_node(state: ProcurementState) -> dict:
     products = queries.get_products()
